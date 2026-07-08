@@ -1,0 +1,10 @@
+---
+# First-time / full-fleet install. Runs against every matched host in
+# parallel — fine when nothing is serving traffic yet. Once a version is
+# live, use rolling_update.yml for subsequent updates instead of this.
+- name: Deploy web service across the fleet
+  hosts: fleet
+  become: true
+  gather_facts: true
+  roles:
+    - webservice

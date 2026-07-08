@@ -1,0 +1,87 @@
+networks:
+  fleet-net:
+    driver: bridge
+
+volumes:
+  mongo_data:
+  runner_data:
+
+services:
+  mongodb:
+    image: mongo:7
+    container_name: fleet-mongodb
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    networks:
+      - fleet-net
+
+  api:
+    build:
+      context: ./api
+    container_name: fleet-api
+    restart: unless-stopped
+    depends_on:
+      - mongodb
+    environment:
+      FLEET_MONGO_URI: mongodb://mongodb:27017
+      FLEET_MONGO_DB_NAME: fleet_manager
+      FLEET_ANSIBLE_PROJECT_DIR: /ansible
+      FLEET_ANSIBLE_INVENTORY: /ansible/inventory/hosts.ini
+      FLEET_ANSIBLE_PRIVATE_DATA_DIR: /runner
+    volumes:
+      - ./ansible:/ansible:ro
+      - runner_data:/runner
+    ports:
+      - "8000:8000"
+    networks:
+      - fleet-net
+
+  target1:
+    build:
+      context: .
+      dockerfile: docker/target-host/Dockerfile
+    container_name: target1
+    hostname: target1
+    restart: unless-stopped
+    networks:
+      - fleet-net
+
+  target2:
+    build:
+      context: .
+      dockerfile: docker/target-host/Dockerfile
+    container_name: target2
+    hostname: target2
+    restart: unless-stopped
+    networks:
+      - fleet-net
+
+  target3:
+    build:
+      context: .
+      dockerfile: docker/target-host/Dockerfile
+    container_name: target3
+    hostname: target3
+    restart: unless-stopped
+    networks:
+      - fleet-net
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: fleet-frontend
+    restart: unless-stopped
+    depends_on:
+      - api
+    environment:
+      VITE_API_URL: http://localhost:8000
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    ports:
+      - "5173:5173"
+    networks:
+      - fleet-net

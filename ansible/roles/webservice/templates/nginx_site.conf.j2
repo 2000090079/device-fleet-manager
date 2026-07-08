@@ -1,0 +1,16 @@
+server {
+    listen 80 default_server;
+    server_name _;
+
+    root /opt/fleet-app/current;
+    index index.html;
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+
+    location /healthz {
+        return 200 'ok\n';
+        add_header Content-Type text/plain;
+    }
+}

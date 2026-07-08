@@ -1,0 +1,8 @@
+ansible/keys/id_rsa
+ansible/keys/id_rsa.pub
+__pycache__/
+*.pyc
+.venv/
+node_modules/
+frontend/dist/
+.env

@@ -1,0 +1,96 @@
+---
+# Release-directory + symlink-swap deploy: nginx keeps serving the old
+# release right up until the symlink flips, then `nginx -s reload` picks up
+# the new root and gracefully swaps workers — no dropped connections, no
+# restart. previous_release_path (captured below) is what rollback.yml
+# swaps back to if the health check at the bottom fails.
+- name: Ensure nginx is installed
+  ansible.builtin.apt:
+    name: nginx
+    state: present
+    update_cache: true
+
+- name: Ensure releases directory exists
+  ansible.builtin.file:
+    path: /opt/fleet-app/releases
+    state: directory
+    mode: "0755"
+
+- name: Capture current release symlink (for rollback)
+  ansible.builtin.stat:
+    path: /opt/fleet-app/current
+  register: current_link
+
+- name: Record previous release path
+  ansible.builtin.set_fact:
+    previous_release_path: "{{ current_link.stat.lnk_source }}"
+  when: current_link.stat.exists and current_link.stat.islnk
+
+- name: Create new release directory
+  ansible.builtin.file:
+    path: "/opt/fleet-app/releases/{{ app_version }}"
+    state: directory
+    mode: "0755"
+
+- name: Render release index page
+  ansible.builtin.template:
+    src: index.html.j2
+    dest: "/opt/fleet-app/releases/{{ app_version }}/index.html"
+    mode: "0644"
+
+- name: Point 'current' symlink at the new release (atomic swap)
+  ansible.builtin.file:
+    src: "/opt/fleet-app/releases/{{ app_version }}"
+    dest: /opt/fleet-app/current
+    state: link
+    force: true
+
+- name: Deploy nginx site config
+  ansible.builtin.template:
+    src: nginx_site.conf.j2
+    dest: /etc/nginx/sites-available/fleet-app.conf
+    mode: "0644"
+
+- name: Remove default nginx site
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+
+- name: Enable fleet-app site
+  ansible.builtin.file:
+    src: /etc/nginx/sites-available/fleet-app.conf
+    dest: /etc/nginx/sites-enabled/fleet-app.conf
+    state: link
+
+- name: Validate nginx config before touching the running process
+  ansible.builtin.command: nginx -t
+  changed_when: false
+
+- name: Check whether nginx is actually running
+  # Not `cat /run/nginx.pid`: the nginx package's postinst pre-creates that
+  # file empty even when the daemon was never started (confirmed against a
+  # real first-install run — that empty file made a naive "file exists"
+  # check think nginx was already up, so it tried `-s reload` on nothing
+  # and failed with "invalid PID number \"\"").  pgrep checks the actual
+  # process table instead.
+  ansible.builtin.command: pgrep -x nginx
+  register: nginx_running
+  changed_when: false
+  failed_when: false
+
+- name: Start nginx (no init system in this container, so start it directly)
+  ansible.builtin.command: nginx
+  when: nginx_running.rc != 0
+
+- name: Reload nginx to pick up the new release (graceful — no dropped connections)
+  ansible.builtin.command: nginx -s reload
+  when: nginx_running.rc == 0
+
+- name: Health-check the deployed version
+  ansible.builtin.uri:
+    url: "http://localhost/"
+    return_content: true
+  register: health_check
+  until: health_check.status == 200 and app_version in health_check.content
+  retries: 5
+  delay: 2

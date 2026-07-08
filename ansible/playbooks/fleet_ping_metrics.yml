@@ -1,0 +1,71 @@
+---
+# Health-check + telemetry sweep. Run on a schedule (or on-demand from the API)
+# to refresh each device's online/offline status and resource usage.
+#
+# device_metrics is registered per host and dumped via `debug` so the Python
+# side can pull it straight out of the ansible-runner event stream instead of
+# parsing stdout — grep event_data.task == "Report device metrics".
+- name: Fleet health check and metrics collection
+  hosts: fleet
+  gather_facts: true
+  any_errors_fatal: false
+
+  tasks:
+    - name: Confirm SSH reachability
+      ansible.builtin.ping:
+      register: ping_result
+
+    - name: Read current load average
+      ansible.builtin.command: cat /proc/loadavg
+      register: loadavg_raw
+      changed_when: false
+
+    - name: Read uptime
+      ansible.builtin.command: cat /proc/uptime
+      register: uptime_raw
+      changed_when: false
+
+    # ansible_facts.mounts is unreliable here: inside a container, the root
+    # filesystem is an overlay2 mount that Ansible's fact gathering doesn't
+    # report at all (it only sees the bind-mounted /etc/resolv.conf etc.) —
+    # confirmed by inspecting `ansible_mounts` directly against a real
+    # target-host container. `df` reads the mount table itself, so it works
+    # regardless of filesystem type.
+    - name: Read root filesystem usage
+      ansible.builtin.command: df -kP /
+      register: df_raw
+      changed_when: false
+
+    - name: Parse root filesystem usage
+      ansible.builtin.set_fact:
+        root_disk_kb_total: "{{ df_raw.stdout_lines[-1].split()[1] }}"
+        root_disk_kb_available: "{{ df_raw.stdout_lines[-1].split()[3] }}"
+
+    - name: Compute derived metrics
+      ansible.builtin.set_fact:
+        device_metrics:
+          device_id: "{{ device_id | default(inventory_hostname) }}"
+          hostname: "{{ ansible_facts.hostname }}"
+          reachable: "{{ ping_result.ping == 'pong' }}"
+          os: "{{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}"
+          kernel: "{{ ansible_facts.kernel }}"
+          uptime_seconds: "{{ uptime_raw.stdout.split(' ')[0] | float | round(0) | int }}"
+          cpu:
+            vcpus: "{{ ansible_facts.processor_vcpus | default(ansible_facts.processor_count) }}"
+            load_1m: "{{ loadavg_raw.stdout.split(' ')[0] | float }}"
+            load_5m: "{{ loadavg_raw.stdout.split(' ')[1] | float }}"
+            load_15m: "{{ loadavg_raw.stdout.split(' ')[2] | float }}"
+          memory:
+            total_mb: "{{ ansible_facts.memtotal_mb }}"
+            free_mb: "{{ ansible_facts.memfree_mb }}"
+            used_percent: "{{ ((ansible_facts.memtotal_mb - ansible_facts.memfree_mb) / ansible_facts.memtotal_mb * 100) | round(1) }}"
+          disk:
+            mount: "/"
+            size_total_gb: "{{ (root_disk_kb_total | int / 1024 / 1024) | round(2) }}"
+            size_available_gb: "{{ (root_disk_kb_available | int / 1024 / 1024) | round(2) }}"
+            used_percent: "{{ (100 - (root_disk_kb_available | int / root_disk_kb_total | int * 100)) | round(1) }}"
+          collected_at: "{{ ansible_date_time.iso8601 }}"
+
+    - name: Report device metrics
+      ansible.builtin.debug:
+        var: device_metrics

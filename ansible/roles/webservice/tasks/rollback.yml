@@ -1,0 +1,32 @@
+---
+# Invoked from rolling_update.yml's rescue block when deploy.yml's health
+# check fails. Swaps the symlink back and confirms the old release is
+# actually serving again before giving up.
+- name: Fail loudly if there is no previous release to roll back to
+  ansible.builtin.fail:
+    msg: "Health check failed on {{ inventory_hostname }} and no previous release is recorded — cannot auto-rollback."
+  when: previous_release_path is not defined
+
+- name: Point 'current' symlink back at the previous release
+  ansible.builtin.file:
+    src: "{{ previous_release_path }}"
+    dest: /opt/fleet-app/current
+    state: link
+    force: true
+
+- name: Reload nginx after rollback
+  ansible.builtin.command: nginx -s reload
+
+- name: Confirm the rollback is serving successfully
+  ansible.builtin.uri:
+    url: "http://localhost/"
+    return_content: true
+  register: rollback_check
+  until: rollback_check.status == 200
+  retries: 5
+  delay: 2
+
+- name: Record that a rollback happened (visible in ansible-runner events / API)
+  ansible.builtin.set_fact:
+    rollback_performed: true
+    rollback_to: "{{ previous_release_path }}"

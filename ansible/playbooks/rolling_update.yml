@@ -1,0 +1,38 @@
+---
+# Zero-downtime rolling update: one host at a time (serial: 1), release +
+# symlink swap + graceful nginx reload so in-flight connections on the other
+# two hosts are never affected. If a host fails its post-deploy health
+# check, it's rolled back automatically and the play stops (max_fail_percentage
+# is 0) rather than continuing to roll a bad release out to the rest of the
+# fleet — a canary that fails should halt the rollout, not outvote it.
+- name: Rolling update across the fleet
+  hosts: fleet
+  become: true
+  gather_facts: true
+  serial: 1
+  max_fail_percentage: 0
+
+  pre_tasks:
+    - name: Require an explicit target version
+      ansible.builtin.assert:
+        that: app_version is defined
+        fail_msg: "app_version is required, e.g. --extra-vars app_version=1.2.0"
+        quiet: true
+
+  tasks:
+    - name: Deploy new release and verify it's healthy
+      block:
+        - ansible.builtin.include_role:
+            name: webservice
+            tasks_from: deploy.yml
+      rescue:
+        - name: Health check failed — rolling this host back
+          ansible.builtin.include_role:
+            name: webservice
+            tasks_from: rollback.yml
+
+        - name: Fail this host so the deployment shows up as failed, not silently rolled back
+          ansible.builtin.fail:
+            msg: >-
+              {{ inventory_hostname }}: deploy of {{ app_version }} failed its
+              health check and was rolled back to {{ rollback_to }}.
